@@ -57,6 +57,9 @@ def main():
     print(f"paraphrase recall: {hits}/{len(CASES)} = {hits/len(CASES):.0%}")
     print(f"false positives:   {false_pos}/{len(UNRELATED)}")
     print("resolver escalations avoided on repeat tickets:", hits)
+    print(f"baseline without shared memory: {len(CASES)} resolver calls; with: {len(CASES)-hits}")
+    print("assumption-labelled impact: at 15 min/resolver ticket, "
+          f"{hits*15} resolver-minutes saved per {len(CASES)} repeat tickets")
     print("note: synthetic local benchmark; Meko semantic search replaces the")
     print("keyword gate's candidate generation once the live datapack is wired.")
 

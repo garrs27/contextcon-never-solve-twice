@@ -16,8 +16,18 @@ trace, so "why did the agent do that?" is one `audit()` call.
   entity ranking across agent namespaces); a keyword-overlap precision gate
   in our code decides auto-solve vs escalate, so a vague semantic neighbour
   never silently answers a ticket.
-- `memory_add` (kind=trace) + `memory_get_all` — miss / learn / reuse
-  decision traces the auditor replays in order.
+- `memory_add` (kind=trace) + `memory_get_all` — miss / learn / reuse /
+  feedback decision traces the auditor replays in order.
+- `conversation_create` + `conversation_add_message` — every ticket turn is
+  captured (seeded, so retries never double-store); Meko extracts durable
+  facts from saved turns server-side.
+- `knowledgebase_search` — first-time tickets fall back to governed docs
+  (`runbook.md`, uploaded to the datapack knowledge base) before escalating.
+- `context_search` — one call across memory + knowledge base + conversations,
+  buckets kept separate. `artifact_put` — the auditor publishes the eval
+  report as a content-addressed artifact other agents can fetch.
+- `selflearning_status` — what the datapack's searches are missing, so weak
+  recall becomes a to-do, not a silent failure.
 - One MCP endpoint for every datapack: `https://mcp.mekodata.ai/mcp`,
   selected per call with `datapack_id`; Bearer API key + User-Agent headers
   as Meko Cloud requires. MCP `initialize` handshake, session id, SSE or
@@ -31,7 +41,7 @@ kept); malformed records can never crash recall.
 ```bash
 python3 app.py     # demo: miss -> learn -> other agent reuses -> audit trail
 python3 eval.py    # synthetic paraphrase-recall benchmark
-python3 -m pytest -q   # 9 tests incl. mock-Meko adapter contract
+python3 run_tests.py   # 13 tests incl. mock-Meko full-context contract (stdlib, no pytest)
 ```
 No dependencies beyond the Python 3 standard library.
 
@@ -49,7 +59,8 @@ layer is Meko.
 
 ## Measured (local, synthetic — labelled honestly)
 `eval.py`: 12/12 paraphrased repeat tickets recalled by a different agent,
-0/6 unrelated tickets falsely matched. Paraphrases share keywords, so this
+0/6 unrelated tickets falsely matched; resolver calls on repeats 12 -> 0
+(180 resolver-minutes per 12 repeats at a labelled 15 min/ticket assumption). Paraphrases share keywords, so this
 bounds the local keyword gate, not Meko semantic recall; rerun after wiring
 the live datapack.
 

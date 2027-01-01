@@ -28,6 +28,14 @@ agent did what it did. Credentials and emails are redacted before storage.
 - `memory_add`: versioned resolutions + decision traces with metadata.
 - `memory_search`: cross-agent semantic/keyword/entity recall of prior fixes.
 - `memory_get_all`: auditor replay of the trace trail.
+- `conversation_create`/`conversation_add_message`: every ticket turn captured
+  (seeded idempotent); Meko extracts durable facts from saved turns.
+- `knowledgebase_search`: governed runbook answers first-time tickets.
+- `context_search`: memory + knowledge + conversation buckets in one call.
+- `artifact_put`: auditor publishes the eval report for cross-agent fetch.
+- `selflearning_status`: weak-search to-dos close the learning loop.
+  (Rubric: conversations, memory, learning, knowledge, artifacts, decision
+  tracing — all six, shared across triage/resolver/auditor namespaces.)
 - Local SQLite pack with the identical interface exists only so tests/demo
   run offline; it is not the submission's context layer.
 
@@ -41,7 +49,8 @@ auditor-1  --audit()----> memory_get_all traces (miss/learn/reuse, ordered)
 ## Metrics (honest, synthetic local benchmark — eval.py)
 - Paraphrase recall: 12/12 repeat tickets recalled by a different agent.
 - False positives: 0/6 unrelated tickets.
-- Escalations avoided: 12/12 repeats answered from shared memory.
+- Escalations avoided: 12/12 repeats; resolver calls 12 -> 0 (180 resolver-
+  minutes per 12 repeats at a labelled 15 min/ticket assumption).
 - Caveat: paraphrases share keywords; this bounds the local gate. Live Meko
   semantic numbers to be added after datapack wiring, before submit.
 
@@ -51,6 +60,7 @@ auditor-1  --audit()----> memory_get_all traces (miss/learn/reuse, ordered)
 
 ## Pre-submit checklist (all must be true, no exceptions)
 - [ ] Meko account + datapack created; MEKO_API_KEY/MEKO_DATAPACK_ID wired
+- [ ] runbook.md uploaded to datapack knowledge base (portal), knowledge-hit verified
 - [ ] Live proof captured: memory_add then memory_search hit from 2nd agent
       (screenshot/terminal in video; key never visible)
 - [ ] Video <5:00, link opens incognito, shows live Meko datapack

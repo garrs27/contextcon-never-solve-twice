@@ -80,7 +80,7 @@ def test_meko_adapter_official_tools_and_normalized_shape():
                    "learned_by": "resolver-1"}
     assert [t["action"] for t in f.audit()] == ["miss", "learn", "reuse"]
     tools = [p["name"] for m, p, h in fake.calls if m == "tools/call"]
-    assert set(tools) <= {"memory_add", "memory_search", "memory_get_all"}
+    assert set(tools) <= {"memory_add", "memory_search", "memory_get_all", "conversation_create", "conversation_add_message", "knowledgebase_search"}
     assert all(p["arguments"].get("datapack_id") == "dp-1" for m, p, h in fake.calls if m == "tools/call")
     assert all(h.get("Authorization") == "Bearer mko_tkn_test" and h.get("User-Agent") for m, p, h in fake.calls)
     ids = [i for i, (m, p, h) in enumerate(fake.calls)]
@@ -96,3 +96,51 @@ def test_meko_error_is_loud_not_silent():
         pack.recall_similar("resolution", T); assert False, "must raise"
     except MekoError as e:
         assert "free_tier_limit_reached" in str(e)
+
+def test_knowledge_base_answers_first_time_ticket():
+    p = LocalDatapack(":memory:"); f = SupportFleet(p)
+    p.seed_knowledge("runbook", "Session cookie rejected after password reset: clear stale cookie, reissue SameSite=Lax.")
+    hit = f.handle("session cookie rejected password reset login", "triage-9")
+    assert hit["source"] == "knowledge-base" and "SameSite" in hit["resolution"]
+
+def test_conversation_capture_feedback_and_learning():
+    f = SupportFleet(LocalDatapack(":memory:"))
+    f.handle(T); f.resolve(T, "Clear stale session cookie.")
+    assert f.handle(T, "triage-2")["source"] == "shared-memory"
+    f.feedback(T, True)
+    acts = [t["action"] for t in f.audit()]
+    assert acts == ["miss", "learn", "reuse", "feedback-ok"]
+    learn = f.learning()
+    assert learn["answered_from_context"] == 1 and learn["reuse_rate"] > 0
+    ctx = f.context("login password reset session cookie")
+    assert ctx["memory"] and ctx["conversation"]
+
+def test_artifact_report_roundtrip_hash():
+    f = SupportFleet(LocalDatapack(":memory:"))
+    out = f.publish_report("# report\n12/12 recalled")
+    assert len(out["content_hash"]) == 64 and out["filename"].endswith(".md")
+
+def test_meko_full_context_surface_tools():
+    class FullFake(FakeMeko):
+        def __call__(self, url, body, headers):
+            if body["method"] == "tools/call" and body["params"]["name"] not in (
+                    "memory_add", "memory_search", "memory_get_all"):
+                self.calls.append((body["method"], body.get("params", {}), headers))
+                name = body["params"]["name"]
+                payload = {"conversation_id": "c1", "content_hash": "ab" * 32,
+                           "memory": [], "knowledge_base": [], "conversation": []}
+                return {"jsonrpc": "2.0", "id": body["id"],
+                        "result": {"structuredContent": payload}}, {}
+            return super().__call__(url, body, headers)
+    fake = FullFake()
+    f = SupportFleet(MekoDatapack(api_key="test-key", datapack_id="dp-1", transport=fake))
+    f.resolve(T, "Clear stale session cookie.")
+    assert f.handle(T, "triage-2")["source"] == "shared-memory"
+    assert f.publish_report("# r")["content_hash"] == "ab" * 32
+    assert f.context("login")["memory"] == []
+    f.learning()
+    tools = [p["name"] for m, p, h in fake.calls if m == "tools/call"]
+    for expected in ("conversation_create", "conversation_add_message", "artifact_put",
+                     "context_search", "selflearning_status"):
+        assert expected in tools, tools
+    assert f.context_errors == []
