@@ -1,12 +1,98 @@
-import sys; sys.path.insert(0, "..")
-from app import LocalDatapack, SupportFleet, fingerprint
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from app import LocalDatapack, MekoDatapack, MekoError, SupportFleet, fingerprint, redact
+
+T = "Customer cannot login after password reset, session cookie rejected"
+
 def test_second_agent_reuses_first_resolution():
     f = SupportFleet(LocalDatapack(":memory:"))
-    t = "Customer cannot login after password reset, session cookie rejected"
-    assert f.handle(t)["source"] == "needs-resolver"
-    f.resolve(t, "Clear stale session cookie.")
+    assert f.handle(T)["source"] == "needs-resolver"
+    f.resolve(T, "Clear stale session cookie.")
     hit = f.handle("Login fails customer password reset session cookie rejected", "triage-2")
     assert hit["source"] == "shared-memory" and hit["learned_by"] == "resolver-1"
-def test_audit_trail_complete():
-    f = SupportFleet(LocalDatapack(":memory:")); f.handle("printer offline on floor 3")
-    assert [t["action"] for t in f.audit()] == ["miss"]
+    assert hit["resolution"] == "Clear stale session cookie."
+
+def test_unrelated_ticket_misses():
+    f = SupportFleet(LocalDatapack(":memory:"))
+    f.resolve(T, "Clear stale session cookie.")
+    assert f.handle("Printer offline floor 3 paper jam")["source"] == "needs-resolver"
+
+def test_audit_trail_complete_and_ordered():
+    f = SupportFleet(LocalDatapack(":memory:"))
+    f.handle(T); f.resolve(T, "fix"); f.handle(T, "triage-2")
+    assert [t["action"] for t in f.audit()] == ["miss", "learn", "reuse"]
+
+def test_versioning_latest_wins():
+    p = LocalDatapack(":memory:")
+    f = SupportFleet(p)
+    assert f.resolve(T, "old fix") == 1
+    assert f.resolve(T, "new fix") == 2
+    assert f.handle(T)["resolution"] == "new fix"
+
+def test_malformed_rows_never_crash_recall():
+    p = LocalDatapack(":memory:")
+    p.db.execute("INSERT INTO memory(kind,key,value,agent,ts,version) VALUES('resolution','x','not-json','a',0,1)")
+    p.db.execute("INSERT INTO memory(kind,key,value,agent,ts,version) VALUES('resolution','y',?,'a',0,1)",
+                 (json.dumps({"nsit": 1, "kind": "resolution", "key": "y", "value": {"nope": 1}}),))
+    p.db.commit()
+    assert p.recall_similar("resolution", T) is None
+    assert p.recall("resolution", "y") is None
+
+def test_secrets_and_emails_redacted_before_storage():
+    assert "hunter2" not in redact("password=hunter2 mail me a@b.com Bearer abc123")
+    p = LocalDatapack(":memory:"); f = SupportFleet(p)
+    f.resolve("login broken for a@b.com password=hunter2", "reset token=xyzsecret now")
+    stored = " ".join(r[0] for r in p.db.execute("SELECT value FROM memory"))
+    assert "hunter2" not in stored and "a@b.com" not in stored and "xyzsecret" not in stored
+
+def test_short_technical_keywords_kept():
+    f = SupportFleet(LocalDatapack(":memory:"))
+    f.resolve("API returns 500 from DB pool", "Raise DB pool size.")
+    assert f.handle("DB pool API 500 errors")["source"] == "shared-memory"
+
+class FakeMeko:
+    """In-memory stand-in speaking the official Meko tool names/shapes."""
+    def __init__(self): self.memories = []; self.calls = []
+    def __call__(self, url, body, headers):
+        self.calls.append((body["method"], body.get("params", {}), headers))
+        if body["method"] == "initialize":
+            return {"jsonrpc": "2.0", "id": body["id"], "result": {"protocolVersion": "2025-03-26"}}, {"Mcp-Session-Id": "s1"}
+        name, args = body["params"]["name"], body["params"]["arguments"]
+        if name == "memory_add":
+            self.memories.append(args["text"]); result = {"content": [{"type": "text", "text": "stored"}]}
+        elif name == "memory_search":
+            hits = [{"memory": m, "score": 0.9} for m in self.memories]
+            result = {"structuredContent": {"results": hits}}
+        elif name == "memory_get_all":
+            result = {"structuredContent": {"memories": [{"memory": m} for m in self.memories]}}
+        else:
+            return {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32601, "message": f"unknown tool {name}"}}, {}
+        return {"jsonrpc": "2.0", "id": body["id"], "result": result}, {}
+
+def test_meko_adapter_official_tools_and_normalized_shape():
+    fake = FakeMeko()
+    pack = MekoDatapack(api_key="mko_tkn_test", datapack_id="dp-1", transport=fake)
+    f = SupportFleet(pack)
+    assert f.handle(T)["source"] == "needs-resolver"
+    assert f.resolve(T, "Clear stale session cookie.") == 1
+    hit = f.handle("Login fails customer password reset session cookie rejected", "triage-2")
+    assert hit == {"source": "shared-memory", "resolution": "Clear stale session cookie.",
+                   "learned_by": "resolver-1"}
+    assert [t["action"] for t in f.audit()] == ["miss", "learn", "reuse"]
+    tools = [p["name"] for m, p, h in fake.calls if m == "tools/call"]
+    assert set(tools) <= {"memory_add", "memory_search", "memory_get_all"}
+    assert all(p["arguments"].get("datapack_id") == "dp-1" for m, p, h in fake.calls if m == "tools/call")
+    assert all(h.get("Authorization") == "Bearer mko_tkn_test" and h.get("User-Agent") for m, p, h in fake.calls)
+    ids = [i for i, (m, p, h) in enumerate(fake.calls)]
+    assert fake.calls[0][0] == "initialize" and len(ids) == len(set(ids))
+
+def test_meko_error_is_loud_not_silent():
+    def boom(url, body, headers):
+        if body["method"] == "initialize":
+            return {"result": {}}, {}
+        return {"error": {"code": -32000, "message": "free_tier_limit_reached"}}, {}
+    pack = MekoDatapack(api_key="k", transport=boom)
+    try:
+        pack.recall_similar("resolution", T); assert False, "must raise"
+    except MekoError as e:
+        assert "free_tier_limit_reached" in str(e)
