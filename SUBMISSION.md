@@ -36,6 +36,11 @@ agent did what it did. Credentials and emails are redacted before storage.
 - `selflearning_status`: weak-search to-dos close the learning loop.
   (Rubric: conversations, memory, learning, knowledge, artifacts, decision
   tracing — all six, shared across triage/resolver/auditor namespaces.)
+- Official contracts honoured: `memory_get_all` paged to `total_pages`
+  (complete audit), error-shaped responses raise instead of reading as
+  empty, `artifact_put` SHA-256 verified against bytes sent.
+- Learn from people (theme brief): human feedback on a reuse is traced;
+  a rejected reuse is versioned over by the next human fix.
 - Local SQLite pack with the identical interface exists only so tests/demo
   run offline; it is not the submission's context layer.
 
@@ -66,3 +71,5 @@ auditor-1  --audit()----> memory_get_all traces (miss/learn/reuse, ordered)
 - [ ] Video <5:00, link opens incognito, shows live Meko datapack
 - [ ] Repo public, README setup works from clean clone, no secrets in history
 - [ ] Submit on HackerEarth, screenshot confirmation, save in sub file
+- [ ] After submit: share project link for People's Choice ($1,000 community
+      vote) — genuine sharing only, no fake/bought votes

@@ -10,7 +10,7 @@ Record terminal + Meko portal side by side. API key NEVER on screen
 | 1:00–1:45 | Terminal: handle() ticket 1 (live Meko) | "First time we see this login ticket, triage misses and escalates. The resolver fixes it and stores the resolution once, versioned, in the datapack." Show memory_add + Meko portal memory appearing. |
 | 1:45–2:45 | Terminal: same issue, different wording, triage-2 | "Now the same problem, worded differently, handled by a different agent. Meko recalls the fix semantically; our precision gate confirms the overlap, and triage answers instantly — no resolver, no re-solving." |
 | 2:45–3:15 | Terminal: unrelated ticket | "An unrelated ticket still misses and escalates. Shared memory must never mean confident wrong answers." |
-| 3:15–3:50 | audit() output + portal traces | "The auditor replays miss, learn, reuse in order, publishes the report as an artifact, and self-learning shows what searches still miss. Credentials are redacted before storage." |
+| 3:15–3:50 | audit() output + portal traces, then feedback() | "The auditor replays miss, learn, reuse in order, publishes the report as a hash-verified artifact, and self-learning shows what searches still miss. A human can reject a reuse — that correction is traced and versions over the bad fix. Credentials are redacted before storage." |
 | 3:50–4:30 | eval.py + repo | "On our synthetic benchmark, twelve of twelve paraphrased repeats recalled, zero false positives. Code is public, standard library only, tests include a mock-Meko contract. If one agent fixed it yesterday, every agent knows it today." |
 
 Fallback if live Meko is down at record time: record local demo, say so

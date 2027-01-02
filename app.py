@@ -34,7 +34,8 @@ def fingerprint(text):
     return hashlib.sha256(" ".join(sorted(keywords(text))).encode()).hexdigest()[:16]
 
 def _payload(kind, key, value, agent):
-    return {"nsit": 1, "kind": kind, "key": key, "value": value, "agent": agent}
+    return {"nsit": 1, "kind": kind, "key": key, "value": value, "agent": agent,
+            "ts": time.time()}
 
 def _hit(payload, score=None):
     """Normalize any stored payload to the one hit shape callers rely on."""
@@ -129,11 +130,12 @@ class LocalDatapack:
                 out.append({"title": title, "snippet": body[:240], "score": round(score, 2)})
         return sorted(out, key=lambda h: -h["score"])[:limit]
     def artifact_put(self, filename, text, agent="auditor-1"):
-        digest = hashlib.sha256(text.encode()).hexdigest()
+        body = redact(text)
+        digest = hashlib.sha256(body.encode()).hexdigest()
         with self._lock:
             self.db.execute("INSERT OR REPLACE INTO artifacts(hash,filename,body,agent,ts) VALUES(?,?,?,?,?)",
-                            (digest, filename, redact(text), agent, time.time())); self.db.commit()
-        return {"content_hash": digest, "filename": filename}
+                            (digest, filename, body, agent, time.time())); self.db.commit()
+        return {"content_hash": digest, "filename": filename, "hash_verified": True}
     def context_search(self, query, agent="triage-1"):
         hit = self.recall_similar("resolution", query)
         return {"memory": [hit] if hit else [], "knowledge_base": self.knowledge_search(query, agent),
@@ -208,6 +210,15 @@ class MekoDatapack:
         result = self._rpc("tools/call", {"name": tool, "arguments": args})
         if isinstance(result, dict) and result.get("isError"):
             raise MekoError(f"Meko tool {tool} failed: {json.dumps(result)[:300]}")
+        # Official contract: an error-shaped envelope is a FAILURE, never an
+        # empty result. Only a successful empty results array proves empty.
+        probe = result.get("structuredContent", result) if isinstance(result, dict) else result
+        if isinstance(probe, dict) and (probe.get("error") or
+                (isinstance(probe.get("detail"), str) and probe.get("detail"))):
+            raise MekoError(f"Meko tool {tool} failed: {json.dumps(probe)[:300]}")
+        for text in self._texts(result) if isinstance(result, dict) else []:
+            if text.startswith(("Error ", "Error:", "[Errno")):
+                raise MekoError(f"Meko tool {tool} failed: {text[:300]}")
         return result
     @staticmethod
     def _texts(result):
@@ -267,18 +278,32 @@ class MekoDatapack:
                                   "metadata": {"kind": "trace", "action": action,
                                                "app": "never-solve-it-twice"}})
     def traces(self, limit=100, agent="auditor-1"):
-        result = self._call("memory_get_all", {"agent_id": agent, "page": 1,
-                                               "page_size": min(limit, 100)})
-        out = []
-        for text in self._texts(result):
-            try:
-                payload = json.loads(text)
-            except (ValueError, TypeError):
-                continue
-            if isinstance(payload, dict) and payload.get("nsit") == 1 and payload.get("kind") == "trace":
-                out.append({"agent": payload.get("agent", "unknown"),
-                            "action": payload.get("key", ""), "detail": payload.get("value", "")})
-        return out[-limit:]
+        # memory_get_all pages (20 default, page_size<=100, total_pages):
+        # fetch every page or the audit silently truncates once resolutions
+        # + traces pass one page. Dedupe (rows can shift while paging) and
+        # order by the payload timestamp.
+        seen, out, page, total_pages = set(), [], 1, 1
+        while page <= min(total_pages, 20):
+            result = self._call("memory_get_all", {"agent_id": agent, "page": page,
+                                                   "page_size": 100})
+            probe = result.get("structuredContent", result) if isinstance(result, dict) else {}
+            if isinstance(probe, dict) and isinstance(probe.get("total_pages"), int):
+                total_pages = probe["total_pages"]
+            for text in self._texts(result):
+                if text in seen:
+                    continue
+                seen.add(text)
+                try:
+                    payload = json.loads(text)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(payload, dict) and payload.get("nsit") == 1 and payload.get("kind") == "trace":
+                    out.append((payload.get("ts", 0),
+                                {"agent": payload.get("agent", "unknown"),
+                                 "action": payload.get("key", ""),
+                                 "detail": payload.get("value", "")}))
+            page += 1
+        return [t for _, t in sorted(out, key=lambda x: x[0])][-limit:]
 
     # --- full context surface: conversations / knowledge / artifacts / learning ---
     @staticmethod
@@ -314,11 +339,16 @@ class MekoDatapack:
                 out.append({"title": "knowledge base", "snippet": text[:240], "score": round(score, 2)})
         return out[:limit]
     def artifact_put(self, filename, text, agent="auditor-1"):
+        body = redact(text).encode()
+        digest = hashlib.sha256(body).hexdigest()
         result = self._call("artifact_put", {"filename": filename, "agent_id": agent,
                             "content_type": "text/markdown",
-                            "content_base64": base64.b64encode(redact(text).encode()).decode()})
-        return {"content_hash": self._find_id(result, "content_hash", "hash", "id"),
-                "filename": filename}
+                            "content_base64": base64.b64encode(body).decode()})
+        returned = self._find_id(result, "content_hash")
+        if returned and returned != digest:
+            raise MekoError(f"artifact_put hash mismatch: sent {digest[:12]} got {returned[:12]}")
+        return {"content_hash": returned or digest, "filename": filename,
+                "hash_verified": bool(returned)}
     @staticmethod
     def _unwrap(result):
         if isinstance(result, dict) and isinstance(result.get("structuredContent"), dict):

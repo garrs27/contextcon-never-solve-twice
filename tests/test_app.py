@@ -1,4 +1,4 @@
-import json, os, sys
+import base64, hashlib, json, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import LocalDatapack, MekoDatapack, MekoError, SupportFleet, fingerprint, redact
 
@@ -127,7 +127,9 @@ def test_meko_full_context_surface_tools():
                     "memory_add", "memory_search", "memory_get_all"):
                 self.calls.append((body["method"], body.get("params", {}), headers))
                 name = body["params"]["name"]
-                payload = {"conversation_id": "c1", "content_hash": "ab" * 32,
+                digest = hashlib.sha256(base64.b64decode(
+                    body["params"]["arguments"].get("content_base64", ""))).hexdigest()
+                payload = {"conversation_id": "c1", "content_hash": digest,
                            "memory": [], "knowledge_base": [], "conversation": []}
                 return {"jsonrpc": "2.0", "id": body["id"],
                         "result": {"structuredContent": payload}}, {}
@@ -136,7 +138,8 @@ def test_meko_full_context_surface_tools():
     f = SupportFleet(MekoDatapack(api_key="test-key", datapack_id="dp-1", transport=fake))
     f.resolve(T, "Clear stale session cookie.")
     assert f.handle(T, "triage-2")["source"] == "shared-memory"
-    assert f.publish_report("# r")["content_hash"] == "ab" * 32
+    rep = f.publish_report("# r")
+    assert rep["content_hash"] == hashlib.sha256(b"# r").hexdigest() and rep["hash_verified"]
     assert f.context("login")["memory"] == []
     f.learning()
     tools = [p["name"] for m, p, h in fake.calls if m == "tools/call"]
@@ -144,3 +147,41 @@ def test_meko_full_context_surface_tools():
                      "context_search", "selflearning_status"):
         assert expected in tools, tools
     assert f.context_errors == []
+
+
+def test_meko_traces_page_through_all_pages():
+    class Paged(FakeMeko):
+        def __call__(self, url, body, headers):
+            if body["method"] == "tools/call" and body["params"]["name"] == "memory_get_all":
+                page = body["params"]["arguments"]["page"]
+                rows = [{"memory": m} for m in self.memories[(page-1)*2:page*2]]
+                result = {"structuredContent": {"memories": rows, "total": len(self.memories),
+                                                "page": page, "page_size": 2,
+                                                "total_pages": (len(self.memories)+1)//2}}
+                return {"jsonrpc": "2.0", "id": body["id"], "result": result}, {}
+            return super().__call__(url, body, headers)
+    f = SupportFleet(MekoDatapack(api_key="<redacted>", datapack_id="dp-1", transport=Paged()))
+    f.handle(T); f.resolve(T, "fix"); f.handle(T, "triage-2"); f.feedback(T, True)
+    assert [t["action"] for t in f.audit()] == ["miss", "learn", "reuse", "feedback-ok"]
+
+def test_meko_error_shaped_search_is_failure_not_empty():
+    def err(url, body, headers):
+        if body["method"] == "initialize":
+            return {"result": {}}, {}
+        return {"result": {"structuredContent": {"error": "free_tier_limit_reached"}}}, {}
+    pack = MekoDatapack(api_key="<redacted>", transport=err)
+    try:
+        pack.recall_similar("resolution", T); assert False, "must raise, not miss"
+    except MekoError as e:
+        assert "free_tier_limit_reached" in str(e)
+
+def test_meko_artifact_hash_mismatch_is_loud():
+    def bad(url, body, headers):
+        if body["method"] == "initialize":
+            return {"result": {}}, {}
+        return {"result": {"structuredContent": {"content_hash": "ab" * 32}}}, {}
+    pack = MekoDatapack(api_key="<redacted>", transport=bad)
+    try:
+        pack.artifact_put("r.md", "# r"); assert False, "must raise"
+    except MekoError as e:
+        assert "hash mismatch" in str(e)

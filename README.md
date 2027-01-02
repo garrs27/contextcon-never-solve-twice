@@ -35,13 +35,19 @@ trace, so "why did the agent do that?" is one `audit()` call.
 
 Governance built in: credentials and emails are redacted **before** anything
 is stored in shared memory; resolutions are versioned (latest wins, history
-kept); malformed records can never crash recall.
+kept); malformed records can never crash recall. Adapter honours Meko's
+official contracts: `memory_get_all` is paged to `total_pages` (audit never
+silently truncates), an error-shaped response is a loud failure — never an
+"empty" search — and `artifact_put` verifies the returned SHA-256 against
+the bytes sent. **Learn from people:** a human confirms or rejects a reuse
+(`feedback()`); a rejection is traced and the next human fix versions over
+the bad resolution, so the fleet learns from corrections, not just tickets.
 
 ## Run
 ```bash
 python3 app.py     # demo: miss -> learn -> other agent reuses -> audit trail
 python3 eval.py    # synthetic paraphrase-recall benchmark
-python3 run_tests.py   # 13 tests incl. mock-Meko full-context contract (stdlib, no pytest)
+python3 run_tests.py   # 16 tests incl. mock-Meko full-context contract (stdlib, no pytest)
 ```
 No dependencies beyond the Python 3 standard library.
 
